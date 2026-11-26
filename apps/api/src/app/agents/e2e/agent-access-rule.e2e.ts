@@ -635,7 +635,6 @@ describe('Agent access rule #novu-v2', () => {
         );
       }
 
-      /** Edits like Slack does: the platform also hands over its copy of the version before the edit. */
       async function editRich(message: SlackMessage, next: Pick<SlackMessage, 'text' | 'formatted' | 'attachments'>) {
         const previousMessage = { ...message };
         Object.assign(message, { formatted: undefined, attachments: undefined }, next, {

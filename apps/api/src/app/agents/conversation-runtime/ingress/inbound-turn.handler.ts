@@ -2719,11 +2719,6 @@ function agentVisibleText(stored: ConversationActivityEntity): string {
   return stored.accessRefused ? '' : stored.content;
 }
 
-/**
- * The version of a message the agent read, from the platform's copy of the version before an edit or a delete.
- * When the agent never read that version, its formatting, attachments and raw payload are dropped: only the
- * copy's identity and mention flag are kept, and the text comes from the stored message.
- */
 function versionAgentRead(platformCopy: Message, current: CurrentInboundMessage | null): Message {
   if (!current) {
     return platformCopy;
@@ -2739,7 +2734,6 @@ function versionAgentRead(platformCopy: Message, current: CurrentInboundMessage 
     } as Message;
   }
 
-  // `Message` is a class, so a spread would drop its methods.
   return Object.assign(Object.create(Object.getPrototypeOf(platformCopy)), platformCopy, {
     text: agentVisibleText(current.message),
   });
