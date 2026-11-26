@@ -35,6 +35,13 @@ export interface UpdateInboundMessageParams {
   organizationId: string;
 }
 
+/** A stored inbound message with its admitted edits folded in. */
+export interface CurrentInboundMessage {
+  message: ConversationActivityEntity;
+  /** False when the message or its newest edit was refused: the platform's copy of it is not what the agent read. */
+  agentReadLatestVersion: boolean;
+}
+
 export interface DeleteInboundMessageParams {
   conversationId: string;
   platformMessageId: string;

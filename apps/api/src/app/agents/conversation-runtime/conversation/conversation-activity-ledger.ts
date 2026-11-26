@@ -11,6 +11,7 @@ import {
   ConversationActivityTypeEnum,
   ConversationRepository,
   resolveCurrentMessage as foldCurrentMessage,
+  indexRevisions,
   isDuplicateKeyError,
 } from '@novu/dal';
 import type { WrapperType } from '../../../shared/wrapper-type';
@@ -19,6 +20,7 @@ import { WebChatLiveActivityPublisher } from '../../web-chat/web-chat-live-activ
 import { AGENT_HISTORY_LIMIT, getInboundActivityPreview } from './agent-conversation.helpers';
 import type {
   ConversationActivityContext,
+  CurrentInboundMessage,
   DeleteInboundMessageParams,
   FindToolCallParams,
   ImportedInboundMessage,
@@ -715,24 +717,39 @@ export class ConversationActivityLedger {
     environmentId: string,
     conversationId: string,
     platformMessageId: string
-  ): Promise<ConversationActivityEntity | null> {
+  ): Promise<CurrentInboundMessage | null> {
     const existing = await this.activityRepository.findByPlatformMessageId(
       environmentId,
       conversationId,
       platformMessageId
     );
-    if (!existing?.platformMessageId) {
-      return existing;
+    if (!existing) {
+      return null;
     }
 
-    const revisions = await this.activityRepository.findMessageRevisions(environmentId, conversationId, [
-      existing.platformMessageId,
-    ]);
-    if (revisions.length === 0) {
-      return existing;
+    const revisions = existing.platformMessageId
+      ? await this.activityRepository.findMessageRevisions(
+          environmentId,
+          conversationId,
+          [existing.platformMessageId],
+          {
+            includeRefusedEdits: true,
+          }
+        )
+      : [];
+    const message = foldCurrentMessage(
+      existing,
+      revisions.filter((revision) => !revision.accessRefused)
+    );
+    if (!message) {
+      return null;
     }
 
-    return foldCurrentMessage(existing, revisions);
+    const latestEdit = existing.platformMessageId
+      ? indexRevisions(revisions).latestEdit.get(existing.platformMessageId)
+      : undefined;
+
+    return { message, agentReadLatestVersion: !existing.accessRefused && !latestEdit?.accessRefused };
   }
 
   async findSourceActivity(

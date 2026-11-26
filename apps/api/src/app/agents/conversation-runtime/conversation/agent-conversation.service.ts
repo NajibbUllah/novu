@@ -12,6 +12,7 @@ import {
 import { getConversationTitle } from './agent-conversation.helpers';
 import type {
   ConversationActivityContext,
+  CurrentInboundMessage,
   DeleteInboundMessageParams,
   FindToolCallParams,
   ImportedInboundMessage,
@@ -48,6 +49,7 @@ export {
 
 export type {
   ConversationActivityContext,
+  CurrentInboundMessage,
   ImportedInboundMessage,
   ImportInboundMessage,
   ImportInboundMessagesParams,
@@ -535,7 +537,7 @@ export class AgentConversationService {
     environmentId: string,
     conversationId: string,
     platformMessageId: string
-  ): Promise<ConversationActivityEntity | null> {
+  ): Promise<CurrentInboundMessage | null> {
     return this.ledger.resolveCurrentMessage(environmentId, conversationId, platformMessageId);
   }
 

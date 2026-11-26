@@ -149,10 +149,13 @@ describe('AgentInboundHandler', () => {
         ),
       resolveCurrentMessage: sinon
         .stub()
-        .callsFake(
-          async (_environmentId: string, _conversationId: string, platformMessageId: string) =>
-            (overrides.history ?? []).find((activity: any) => activity?.platformMessageId === platformMessageId) ?? null
-        ),
+        .callsFake(async (_environmentId: string, _conversationId: string, platformMessageId: string) => {
+          const message = (overrides.history ?? []).find(
+            (activity: any) => activity?.platformMessageId === platformMessageId
+          );
+
+          return message ? { message, agentReadLatestVersion: !message.accessRefused } : null;
+        }),
       countAgentMessages: sinon.stub().resolves(0),
     };
     const bridgeExecutor = {

@@ -58,7 +58,11 @@ import { extractWorkspaceId } from '../../shared/util/workspace-id';
 import { decideInboundAccess, type InboundAccess, type InboundSender, replyToRefusal } from '../access/inbound-access';
 import { InboundAckService } from '../ack/inbound-ack.service';
 import { AgentAttachmentStorage, type StoredAttachment } from '../conversation/agent-attachment-storage.service';
-import { AgentConversationService, getInboundActivityPreview } from '../conversation/agent-conversation.service';
+import {
+  AgentConversationService,
+  type CurrentInboundMessage,
+  getInboundActivityPreview,
+} from '../conversation/agent-conversation.service';
 import {
   AgentSubscriberResolver,
   ConnectOrgSubscriberCapExceededError,
@@ -1929,14 +1933,11 @@ export class AgentInboundHandler implements OnModuleInit {
       emailSenderUnverified: false,
     });
 
-    // The agent gets the version it already read, never the platform's copy of a refused one.
-    const stored = message.id
+    const current = message.id
       ? await this.conversationService.resolveCurrentMessage(config.environmentId, conversation._id, message.id)
       : null;
     const previousForAgent =
-      previousMessage && !stored?.accessRefused
-        ? withText(previousMessage, agentVisibleText(stored, previousMessage.text))
-        : null;
+      previousMessage && !current?.message.accessRefused ? versionAgentRead(previousMessage, current) : null;
 
     if (message.id) {
       await this.conversationService.updateInboundMessage({
@@ -2025,12 +2026,13 @@ export class AgentInboundHandler implements OnModuleInit {
     const message = stubDeletedMessage(event, current);
     const thread = eventToThread(event, conversation);
 
-    const platformUserId = previousAuthor?.userId ?? current?.senderId;
+    const stored = current?.message;
+    const platformUserId = previousAuthor?.userId ?? stored?.senderId;
 
     // With no author on the event, the stored message says who sent it: its `senderId` is a subscriber id, not a
     // platform user id.
     const storedSenderSubscriberId =
-      current?.senderType === ConversationActivitySenderTypeEnum.SUBSCRIBER ? current.senderId : null;
+      stored?.senderType === ConversationActivitySenderTypeEnum.SUBSCRIBER ? stored.senderId : null;
     const resolution: SubscriberResolution | undefined =
       !previousAuthor?.userId && storedSenderSubscriberId
         ? { outcome: 'resolved', subscriberId: storedSenderSubscriberId }
@@ -2056,7 +2058,7 @@ export class AgentInboundHandler implements OnModuleInit {
       await this.conversationService.deleteInboundMessage({
         conversationId: conversation._id,
         platformMessageId: event.messageId,
-        content: event.previousMessage?.text ?? current?.content,
+        content: event.previousMessage?.text ?? stored?.content,
         environmentId: config.environmentId,
         organizationId: config.organizationId,
       });
@@ -2713,35 +2715,52 @@ function eventToThread(event: MessageDeletedEvent, conversation: ConversationEnt
 }
 
 /** A stored message's text as the agent may read it: never refused text, never a refused edit's text. */
-function agentVisibleText(stored: ConversationActivityEntity | null, platformText: string | undefined): string {
-  if (!stored) {
-    return platformText ?? '';
-  }
-
+function agentVisibleText(stored: ConversationActivityEntity): string {
   return stored.accessRefused ? '' : stored.content;
 }
 
-/** A copy of a platform message with other text. `Message` is a class, so a spread would drop its methods. */
-function withText(message: Message, text: string): Message {
-  return Object.assign(Object.create(Object.getPrototypeOf(message)), message, { text });
+/**
+ * The version of a message the agent read, from the platform's copy of the version before an edit or a delete.
+ * When the agent never read that version, its formatting, attachments and raw payload are dropped: only the
+ * copy's identity and mention flag are kept, and the text comes from the stored message.
+ */
+function versionAgentRead(platformCopy: Message, current: CurrentInboundMessage | null): Message {
+  if (!current) {
+    return platformCopy;
+  }
+
+  if (!current.agentReadLatestVersion) {
+    return {
+      id: platformCopy.id,
+      text: agentVisibleText(current.message),
+      author: platformCopy.author,
+      isMention: platformCopy.isMention,
+      metadata: { dateSent: platformCopy.metadata?.dateSent ?? new Date(current.message.createdAt) },
+    } as Message;
+  }
+
+  // `Message` is a class, so a spread would drop its methods.
+  return Object.assign(Object.create(Object.getPrototypeOf(platformCopy)), platformCopy, {
+    text: agentVisibleText(current.message),
+  });
 }
 
-function stubDeletedMessage(event: MessageDeletedEvent, existing: ConversationActivityEntity | null): Message {
-  const text = agentVisibleText(existing, event.previousMessage?.text);
-
+function stubDeletedMessage(event: MessageDeletedEvent, current: CurrentInboundMessage | null): Message {
   if (event.previousMessage) {
-    return withText(event.previousMessage, text);
+    return versionAgentRead(event.previousMessage, current);
   }
+
+  const stored = current?.message;
 
   return {
     id: event.messageId,
-    text,
+    text: stored ? agentVisibleText(stored) : '',
     author: {
-      userId: existing?.senderId ?? '',
-      fullName: existing?.senderName ?? '',
-      userName: existing?.senderName ?? '',
+      userId: stored?.senderId ?? '',
+      fullName: stored?.senderName ?? '',
+      userName: stored?.senderName ?? '',
       isBot: false,
     },
-    metadata: { dateSent: existing?.createdAt ? new Date(existing.createdAt) : (event.deletedAt ?? new Date()) },
+    metadata: { dateSent: stored?.createdAt ? new Date(stored.createdAt) : (event.deletedAt ?? new Date()) },
   } as Message;
 }

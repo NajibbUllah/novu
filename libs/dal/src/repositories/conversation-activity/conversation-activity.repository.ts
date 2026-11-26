@@ -164,7 +164,8 @@ export class ConversationActivityRepository extends BaseRepositoryV2<
   async findMessageRevisions(
     environmentId: string,
     conversationId: string,
-    platformMessageIds: string[]
+    platformMessageIds: string[],
+    { includeRefusedEdits = false }: { includeRefusedEdits?: boolean } = {}
   ): Promise<ConversationActivityEntity[]> {
     const ids = [...new Set(platformMessageIds.filter(Boolean))];
     if (ids.length === 0) {
@@ -178,7 +179,10 @@ export class ConversationActivityRepository extends BaseRepositoryV2<
         platformMessageId: { $in: ids },
         $or: [
           { type: ConversationActivityTypeEnum.DELETE },
-          { type: ConversationActivityTypeEnum.EDIT, accessRefused: { $ne: true } },
+          {
+            type: ConversationActivityTypeEnum.EDIT,
+            ...(includeRefusedEdits ? {} : { accessRefused: { $ne: true } }),
+          },
         ],
       },
       '*'
