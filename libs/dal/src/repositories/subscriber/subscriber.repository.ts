@@ -1,4 +1,5 @@
 import { DirectionEnum, EnvironmentId, ISubscribersDefine, OrganizationId } from '@novu/shared';
+import { FilterQuery } from 'mongoose';
 import { DalException } from '../../shared';
 import type { EnforceEnvOrOrgIds } from '../../types';
 import { BaseRepository } from '../base-repository';
@@ -227,6 +228,56 @@ export class SubscriberRepository extends BaseRepository<SubscriberDBModel, Subs
         '_id'
       )
     ).map((entity) => entity._id);
+  }
+
+  /**
+   * Returns the internal `_id`s of subscribers matching the given email and/or name.
+   * Both filters are case-insensitive partial matches and are combined with AND.
+   * `name` is matched against "firstName lastName".
+   */
+  async findIdsByEmailAndName(
+    environmentId: string,
+    organizationId: string,
+    { email, name }: { email?: string; name?: string }
+  ): Promise<string[]> {
+    const conditions: FilterQuery<SubscriberDBModel>[] = [];
+
+    if (email) {
+      conditions.push({ email: { $regex: regExpEscape(email), $options: 'i' } });
+    }
+
+    if (name) {
+      conditions.push({
+        $expr: {
+          $regexMatch: {
+            input: {
+              $trim: {
+                input: {
+                  $concat: [{ $ifNull: ['$firstName', ''] }, ' ', { $ifNull: ['$lastName', ''] }],
+                },
+              },
+            },
+            regex: regExpEscape(name),
+            options: 'i',
+          },
+        },
+      });
+    }
+
+    if (conditions.length === 0) {
+      return [];
+    }
+
+    const subscribers = await this.find(
+      {
+        _environmentId: environmentId,
+        _organizationId: organizationId,
+        $and: conditions,
+      },
+      '_id'
+    );
+
+    return subscribers.map((subscriber) => subscriber._id);
   }
 
   async estimatedDocumentCount(): Promise<number> {

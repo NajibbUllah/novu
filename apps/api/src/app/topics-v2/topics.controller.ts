@@ -261,6 +261,8 @@ export class TopicsController {
         organizationId: user.organizationId,
         topicKey,
         subscriberId: query.subscriberId,
+        email: query.email,
+        name: query.name,
         contextKeys: query.contextKeys,
         limit: query.limit ? Number(query.limit) : 10,
         after: query.after,

@@ -37,11 +37,26 @@ export class ListTopicSubscriptionsUseCase {
       throw new BadRequestException('Cannot specify both "before" and "after" cursors at the same time.');
     }
 
+    let subscriberInternalIds: string[] | undefined;
+
+    if (command.email || command.name) {
+      subscriberInternalIds = await this.subscriberRepository.findIdsByEmailAndName(
+        command.environmentId,
+        command.organizationId,
+        { email: command.email, name: command.name }
+      );
+
+      if (subscriberInternalIds.length === 0) {
+        return { data: [], next: null, previous: null, totalCount: 0, totalCountCapped: false };
+      }
+    }
+
     const subscriptionsPagination = await this.topicSubscribersRepository.findTopicSubscriptionsWithPagination({
       environmentId: command.environmentId,
       organizationId: command.organizationId,
       topicKey: command.topicKey,
       subscriberId: command.subscriberId,
+      subscriberInternalIds,
       contextKeys: command.contextKeys,
       limit: command.limit || 10,
       before: command.before,

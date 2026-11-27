@@ -10,6 +10,14 @@ export class ListTopicSubscriptionsCommand extends EnvironmentCommand {
   @IsOptional()
   subscriberId?: string;
 
+  @IsString()
+  @IsOptional()
+  email?: string;
+
+  @IsString()
+  @IsOptional()
+  name?: string;
+
   @IsOptional()
   @IsArray()
   @IsString({ each: true })

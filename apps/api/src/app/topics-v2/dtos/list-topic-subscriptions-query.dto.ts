@@ -15,6 +15,24 @@ export class ListTopicSubscriptionsQueryDto extends CursorPaginationQueryDto<Top
   subscriberId?: string;
 
   @ApiPropertyOptional({
+    description: 'Filter by subscriber email (case-insensitive, partial match)',
+    type: String,
+    example: 'john@',
+  })
+  @IsOptional()
+  @IsString()
+  email?: string;
+
+  @ApiPropertyOptional({
+    description: 'Filter by subscriber name, matched against "firstName lastName" (case-insensitive, partial match)',
+    type: String,
+    example: 'John Do',
+  })
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional({
     description: 'Filter by exact context keys, order insensitive (format: "type:id")',
     type: String,
     isArray: true,

@@ -119,6 +119,91 @@ describe('List topic subscriptions - /v2/topics/:topicKey/subscriptions (GET) #n
     expect(response.result.previous).to.be.null;
   });
 
+  describe('Filtering by subscriber email and name', () => {
+    const searchTopicKey = `search-topic-${Date.now()}`;
+    const uniq = Date.now().toString(36);
+    let alice: SubscriberEntity;
+    let bob: SubscriberEntity;
+    let outsider: SubscriberEntity;
+
+    const listSubscriptions = (query: Record<string, string | number>) =>
+      session.testAgent.get(`/v2/topics/${searchTopicKey}/subscriptions`).query(query);
+
+    before(async () => {
+      const subscribersService = new SubscribersService(session.organization._id, session.environment._id);
+      alice = await subscribersService.createSubscriber({
+        firstName: 'Alice',
+        lastName: `Search${uniq}`,
+        email: `alice.${uniq}@example.com`,
+      });
+      bob = await subscribersService.createSubscriber({
+        firstName: 'Bob',
+        lastName: `Search${uniq}`,
+        email: `bob.${uniq}@example.com`,
+      });
+      // Matches the name filter but is NOT subscribed to the topic
+      outsider = await subscribersService.createSubscriber({
+        firstName: 'Alice',
+        lastName: `Search${uniq}`,
+        email: `outsider.${uniq}@example.com`,
+      });
+
+      await novuClient.topics.subscriptions.create(
+        { subscriberIds: [alice.subscriberId, bob.subscriberId] },
+        searchTopicKey
+      );
+    });
+
+    it('should filter by partial, case-insensitive email', async () => {
+      const { body } = await listSubscriptions({ email: `ALICE.${uniq}` }).expect(200);
+
+      expect(body.data.length).to.equal(1);
+      expect(body.data[0].subscriber.subscriberId).to.equal(alice.subscriberId);
+      expect(body.totalCount).to.equal(1);
+    });
+
+    it('should filter by partial, case-insensitive full name', async () => {
+      const { body } = await listSubscriptions({ name: `bob search${uniq}` }).expect(200);
+
+      expect(body.data.length).to.equal(1);
+      expect(body.data[0].subscriber.subscriberId).to.equal(bob.subscriberId);
+    });
+
+    it('should only return subscribers that are subscribed to the topic', async () => {
+      const { body } = await listSubscriptions({ name: `Search${uniq}` }).expect(200);
+
+      const ids = body.data.map((sub) => sub.subscriber.subscriberId);
+      expect(ids).to.have.members([alice.subscriberId, bob.subscriberId]);
+      expect(ids).to.not.include(outsider.subscriberId);
+    });
+
+    it('should combine email and name with AND', async () => {
+      const { body } = await listSubscriptions({ name: 'Alice', email: `bob.${uniq}` }).expect(200);
+
+      expect(body.data).to.be.an('array').that.is.empty;
+      expect(body.totalCount).to.equal(0);
+    });
+
+    it('should treat regex characters in the search literally', async () => {
+      const { body } = await listSubscriptions({ email: '.*' }).expect(200);
+
+      expect(body.data).to.be.an('array').that.is.empty;
+    });
+
+    it('should paginate filtered results', async () => {
+      const first = await listSubscriptions({ name: `Search${uniq}`, limit: 1 }).expect(200);
+      expect(first.body.data.length).to.equal(1);
+      expect(first.body.next).to.be.a('string');
+
+      const second = await listSubscriptions({ name: `Search${uniq}`, limit: 1, after: first.body.next }).expect(200);
+      expect(second.body.data.length).to.equal(1);
+      expect(second.body.next).to.be.null;
+
+      const pagedIds = [...first.body.data, ...second.body.data].map((sub) => sub.subscriber.subscriberId);
+      expect(pagedIds).to.have.members([alice.subscriberId, bob.subscriberId]);
+    });
+  });
+
   describe('Context-aware filtering', () => {
     let contextTopicKey: string;
     let sub1WithContextA: string;

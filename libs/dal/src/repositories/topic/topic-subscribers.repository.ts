@@ -252,6 +252,7 @@ export class TopicSubscribersRepository extends BaseRepository<
     organizationId,
     topicKey,
     subscriberId,
+    subscriberInternalIds = undefined as string[] | undefined,
     contextKeys,
     limit = 10,
     before,
@@ -277,6 +278,10 @@ export class TopicSubscribersRepository extends BaseRepository<
 
     if (subscriberId) {
       query.externalSubscriberId = subscriberId;
+    }
+
+    if (subscriberInternalIds) {
+      query._subscriberId = { $in: subscriberInternalIds };
     }
 
     if (contextKeys) {
