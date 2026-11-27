@@ -11,6 +11,7 @@ import {
   removeEndpointsWithoutApiKey,
   sortOpenAPIDocument,
 } from './open.api.manipulation.component';
+import { getSwaggerServers } from './swagger-servers';
 
 type ApiKeySecurityScheme = SecuritySchemeObject & {
   'x-speakeasy-example': string;
@@ -37,9 +38,13 @@ function buildBaseOptions() {
     .setContact('Novu Support', 'https://discord.gg/novu', 'support@novu.co')
     .setExternalDoc('Novu Documentation', 'https://docs.novu.co')
     .setTermsOfService('https://novu.co/terms')
-    .setLicense('MIT', 'https://opensource.org/license/mit')
-    .addServer('https://api.novu.co')
-    .addServer('https://eu.api.novu.co')
+    .setLicense('MIT', 'https://opensource.org/license/mit');
+
+  for (const server of getSwaggerServers()) {
+    options.addServer(server);
+  }
+
+  options
     .addSecurity(API_KEY_SWAGGER_SECURITY_NAME, API_KEY_SECURITY_DEFINITIONS)
     .addSecurityRequirements(API_KEY_SWAGGER_SECURITY_NAME)
     .addTag(
