@@ -126,8 +126,8 @@ describe('List topic subscriptions - /v2/topics/:topicKey/subscriptions (GET) #n
     let bob: SubscriberEntity;
     let outsider: SubscriberEntity;
 
-    const listSubscriptions = (query: Record<string, string | number>) =>
-      session.testAgent.get(`/v2/topics/${searchTopicKey}/subscriptions`).query(query);
+    const listSubscriptions = (query: Record<string, string | number>, topicKey = searchTopicKey) =>
+      session.testAgent.get(`/v2/topics/${topicKey}/subscriptions`).query(query);
 
     before(async () => {
       const subscribersService = new SubscribersService(session.organization._id, session.environment._id);
@@ -184,6 +184,51 @@ describe('List topic subscriptions - /v2/topics/:topicKey/subscriptions (GET) #n
       expect(body.totalCount).to.equal(0);
     });
 
+    it('should combine name with subscriberId', async () => {
+      const match = await listSubscriptions({ name: `Search${uniq}`, subscriberId: alice.subscriberId }).expect(200);
+
+      expect(match.body.data.length).to.equal(1);
+      expect(match.body.data[0].subscriber.subscriberId).to.equal(alice.subscriberId);
+      expect(match.body.totalCount).to.equal(1);
+
+      const noMatch = await listSubscriptions({ name: 'Bob', subscriberId: alice.subscriberId }).expect(200);
+
+      expect(noMatch.body.data).to.be.an('array').that.is.empty;
+      expect(noMatch.body.totalCount).to.equal(0);
+    });
+
+    it('should combine name with contextKeys', async () => {
+      const contextTopicKey = `${searchTopicKey}-context`;
+
+      await novuClient.topics.subscriptions.create(
+        { subscriberIds: [alice.subscriberId, bob.subscriberId], context: { tenant: 'org-a' } },
+        contextTopicKey
+      );
+      await novuClient.topics.subscriptions.create(
+        { subscriberIds: [alice.subscriberId], context: { tenant: 'org-b' } },
+        contextTopicKey
+      );
+
+      const aliceInOrgA = await listSubscriptions(
+        { name: 'Alice', contextKeys: 'tenant:org-a' },
+        contextTopicKey
+      ).expect(200);
+
+      expect(aliceInOrgA.body.data.length).to.equal(1);
+      expect(aliceInOrgA.body.data[0].subscriber.subscriberId).to.equal(alice.subscriberId);
+      expect(aliceInOrgA.body.data[0].contextKeys).to.deep.equal(['tenant:org-a']);
+      expect(aliceInOrgA.body.totalCount).to.equal(1);
+
+      const everyoneInOrgA = await listSubscriptions(
+        { name: `Search${uniq}`, contextKeys: 'tenant:org-a' },
+        contextTopicKey
+      ).expect(200);
+
+      const ids = everyoneInOrgA.body.data.map((sub) => sub.subscriber.subscriberId);
+      expect(ids).to.have.members([alice.subscriberId, bob.subscriberId]);
+      expect(everyoneInOrgA.body.totalCount).to.equal(2);
+    });
+
     it('should treat regex characters in the search literally', async () => {
       const { body } = await listSubscriptions({ email: '.*' }).expect(200);
 
@@ -194,10 +239,12 @@ describe('List topic subscriptions - /v2/topics/:topicKey/subscriptions (GET) #n
       const first = await listSubscriptions({ name: `Search${uniq}`, limit: 1 }).expect(200);
       expect(first.body.data.length).to.equal(1);
       expect(first.body.next).to.be.a('string');
+      expect(first.body.totalCount).to.equal(2);
 
       const second = await listSubscriptions({ name: `Search${uniq}`, limit: 1, after: first.body.next }).expect(200);
       expect(second.body.data.length).to.equal(1);
       expect(second.body.next).to.be.null;
+      expect(second.body.totalCount).to.equal(2);
 
       const pagedIds = [...first.body.data, ...second.body.data].map((sub) => sub.subscriber.subscriberId);
       expect(pagedIds).to.have.members([alice.subscriberId, bob.subscriberId]);
