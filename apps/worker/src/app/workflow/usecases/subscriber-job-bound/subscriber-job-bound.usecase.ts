@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import type { EventType, RequestTraceInput, Trace } from '@novu/application-generic';
 import {
   AnalyticsService,
+  AttachmentReferenceService,
   CreateNotificationJobs,
   CreateNotificationJobsCommand,
   CreateOrUpdateSubscriberCommand,
@@ -72,7 +73,8 @@ export class SubscriberJobBound {
     private preferencesRepository: PreferencesRepository,
     private featureFlagsService: FeatureFlagsService,
     private inMemoryLRUCacheService: InMemoryLRUCacheService,
-    private contextRepository: ContextRepository
+    private contextRepository: ContextRepository,
+    @Optional() private attachmentReferences?: AttachmentReferenceService
   ) {
     this.logger.setContext(this.constructor.name);
   }
@@ -172,6 +174,8 @@ export class SubscriberJobBound {
         `Subscriber ${subscriber.subscriberId} was not processed, workflow run execution halted.`
       );
 
+      await this.settleAttachmentsWithoutChain(command);
+
       return;
     }
 
@@ -179,6 +183,8 @@ export class SubscriberJobBound {
       const evaluatedTopics = await this.evaluateTopicPreferences(command, topics, template._id, subscriberProcessed);
 
       if (evaluatedTopics === null) {
+        await this.settleAttachmentsWithoutChain(command);
+
         return;
       }
 
@@ -249,6 +255,21 @@ export class SubscriberJobBound {
         jobs: notificationJobs,
         organizationId: command.organizationId,
       })
+    );
+  }
+
+  /*
+   * The fan-out counted this subscriber as a reader of the trigger attachments.
+   * Without a workflow chain nothing settles that reference later, so settle it now.
+   */
+  private async settleAttachmentsWithoutChain(command: SubscriberJobBoundCommand): Promise<void> {
+    await this.attachmentReferences?.settle(
+      {
+        environmentId: command.environmentId,
+        transactionId: command.transactionId,
+        attachments: command.payload?.attachments,
+      },
+      `subscriber:${command.subscriber?.subscriberId}`
     );
   }
 

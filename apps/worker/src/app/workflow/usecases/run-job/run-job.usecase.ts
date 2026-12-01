@@ -1,5 +1,6 @@
 import { forwardRef, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  AttachmentReferenceService,
   CreateExecutionDetails,
   CreateExecutionDetailsCommand,
   DetailEnum,
@@ -88,7 +89,8 @@ export class RunJob {
     private executeBridgeJob: ExecuteBridgeJob,
     private inMemoryLRUCacheService: InMemoryLRUCacheService,
     private notificationPayloadService: NotificationPayloadService,
-    private stepRunV2Writer: StepRunV2Writer
+    private stepRunV2Writer: StepRunV2Writer,
+    private attachmentReferences: AttachmentReferenceService
   ) {
     this.logger.setContext(this.constructor.name);
   }
@@ -492,7 +494,7 @@ export class RunJob {
           workflow: this.buildStatelessWorkflowForRuns(job),
         });
         // Remove the attachments if the job should not be queued
-        await this.deleteChainAttachments(job, notification);
+        await this.releaseChainAttachments(job, notification);
       }
     }
   }
@@ -685,7 +687,7 @@ export class RunJob {
              * was never hydrated. Skipped when the current job errored, so its
              * retries still find the files.
              */
-            await this.deleteChainAttachments(job, notification);
+            await this.releaseChainAttachments(job, notification);
           }
 
           return;
@@ -814,7 +816,7 @@ export class RunJob {
           // The remaining steps were just cancelled, so this chain is over and
           // nothing will read the attachments again. The retryable case below
           // deliberately keeps them for the retry.
-          await this.deleteChainAttachments(job, notification);
+          await this.releaseChainAttachments(job, notification);
         }
 
         if (shouldHaltOnStepFailure(nextJob) || this.shouldBackoff(error as Error)) {
@@ -827,7 +829,9 @@ export class RunJob {
   }
 
   /**
-   * Deletes the trigger attachments of a finished workflow chain. Under
+   * Settles this chain's reference to the trigger attachments. Every subscriber
+   * of a trigger reads the same stored files, so they are deleted only when the
+   * last reference is settled (see AttachmentReferenceService). Under
    * payload-dedup the payload lives on the parent notification when the job
    * carries none.
    *
@@ -835,17 +839,28 @@ export class RunJob {
    * completed by the time this runs, so a storage failure must not escape and
    * push the chain down a failure path that would rewrite that state.
    */
-  private async deleteChainAttachments(job: JobEntity, notification?: PartialNotificationEntity | null): Promise<void> {
+  private async releaseChainAttachments(
+    job: JobEntity,
+    notification?: PartialNotificationEntity | null
+  ): Promise<void> {
     // Left as a local: writing it back would put a payload on a job that
     // payload-dedup deliberately persists without one.
     const payload: JobEntity['payload'] = getEffectiveJobPayload(job, notification);
 
     try {
-      await this.storageHelperService.deleteAttachments(payload?.attachments);
+      await this.attachmentReferences.settle(
+        {
+          environmentId: job._environmentId,
+          transactionId: job.transactionId,
+          attachments: payload?.attachments,
+        },
+        // One chain per notification; a chain that reaches two end paths settles once.
+        `notification:${job._notificationId}`
+      );
     } catch (error: unknown) {
       this.logger.warn(
         { err: error, nv: { jobId: job._id, transactionId: job.transactionId } },
-        'Failed to delete the attachments of a finished workflow chain'
+        'Failed to release the attachments of a finished workflow chain'
       );
     }
   }

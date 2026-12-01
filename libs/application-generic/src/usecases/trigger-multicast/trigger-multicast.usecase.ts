@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { TopicEntity, TopicRepository, TopicSubscribersRepository } from '@novu/dal';
 import {
   FeatureFlagsKeysEnum,
@@ -13,7 +13,7 @@ import {
 import { PinoLogger } from 'nestjs-pino';
 import { SubscriberTopicPreference } from '../../dtos';
 import { InstrumentUsecase } from '../../instrumentation';
-import { CacheService, FeatureFlagsService } from '../../services';
+import { AttachmentReferenceService, CacheService, FeatureFlagsService } from '../../services';
 import type { EventType } from '../../services/analytic-logs';
 import { LogRepository, mapEventTypeToTitle, TraceLogRepository } from '../../services/analytic-logs';
 import { RequestTraceInput } from '../../services/analytic-logs/trace-log';
@@ -36,9 +36,17 @@ export class TriggerMulticast extends TriggerBase {
     protected cacheService: CacheService,
     protected featureFlagsService: FeatureFlagsService,
     protected logger: PinoLogger,
-    private traceLogRepository: TraceLogRepository
+    private traceLogRepository: TraceLogRepository,
+    @Optional() attachmentReferences?: AttachmentReferenceService
   ) {
-    super(subscriberProcessQueueService, cacheService, featureFlagsService, logger, QUEUE_CHUNK_SIZE);
+    super(
+      subscriberProcessQueueService,
+      cacheService,
+      featureFlagsService,
+      logger,
+      QUEUE_CHUNK_SIZE,
+      attachmentReferences
+    );
     this.logger.setContext(this.constructor.name);
   }
 
@@ -46,6 +54,8 @@ export class TriggerMulticast extends TriggerBase {
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: sequential fan-out over single subscribers, then paged topic subscribers minus exclusions
   async execute(command: TriggerMulticastCommand) {
     const { environmentId, organizationId, to: recipients, actor } = command;
+
+    await this.holdAttachments(command);
 
     try {
       const mappedRecipients = Array.isArray(recipients) ? recipients : [recipients];
@@ -196,6 +206,8 @@ export class TriggerMulticast extends TriggerBase {
       }
 
       throw e;
+    } finally {
+      await this.releaseAttachmentsHold(command);
     }
   }
 

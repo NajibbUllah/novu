@@ -1,4 +1,6 @@
 import {
+  AttachmentReferenceService,
+  CacheService,
   getEffectiveJobPayload,
   StorageHelperService,
   StorageService,
@@ -32,6 +34,7 @@ type RunJobTestDouble = {
   addJobUsecase: { execute: sinon.SinonStub };
   setJobAsFailed: { execute: sinon.SinonStub };
   storageHelperService: StorageHelperService;
+  attachmentReferences: Pick<AttachmentReferenceService, 'settle'>;
   workflowRunService: { updateDeliveryLifecycle: sinon.SinonStub };
   stepRunRepository: { create: sinon.SinonStub; createMany: sinon.SinonStub };
   createExecutionDetails: { execute: sinon.SinonStub };
@@ -94,10 +97,23 @@ function buildJob(overrides: Partial<JobEntity> = {}): JobEntity {
   } as unknown as JobEntity;
 }
 
+/** The chain settles its own reference: one token per notification, with the trigger's attachments. */
+function assertSettledChain(settle: sinon.SinonStub, notification: PartialNotificationEntity) {
+  sinon.assert.calledOnceWithExactly(
+    settle,
+    {
+      environmentId: 'environment-id',
+      transactionId: 'transaction-id',
+      attachments: notification.payload.attachments,
+    },
+    'notification:notification-id'
+  );
+}
+
 describe('RunJob - attachment cleanup ordering', () => {
   let sandbox: sinon.SinonSandbox;
   let usecase: RunJobTestDouble;
-  let deleteAttachments: sinon.SinonStub;
+  let settle: sinon.SinonStub;
   let notification: PartialNotificationEntity;
   let triggerJob: JobEntity;
 
@@ -105,8 +121,8 @@ describe('RunJob - attachment cleanup ordering', () => {
     sandbox = sinon.createSandbox();
 
     usecase = buildUsecase(sandbox);
-    deleteAttachments = sandbox.stub().resolves();
-    usecase.storageHelperService = { deleteAttachments } as unknown as StorageHelperService;
+    settle = sandbox.stub().resolves();
+    usecase.attachmentReferences = { settle };
 
     notification = buildNotification();
     // Payload-dedup: the executed job shares the notification's payload object,
@@ -129,15 +145,15 @@ describe('RunJob - attachment cleanup ordering', () => {
 
     await usecase.tryQueueNextJobs(triggerJob, notification);
 
-    sinon.assert.notCalled(deleteAttachments);
+    sinon.assert.notCalled(settle);
   });
 
-  it('deletes the attachments once the chain has no next job', async () => {
+  it('releases the attachments once the chain has no next job', async () => {
     usecase.jobRepository.claimNextChildAsQueued.resolves(null);
 
     await usecase.tryQueueNextJobs(triggerJob, notification);
 
-    sinon.assert.calledOnceWithExactly(deleteAttachments, notification.payload.attachments);
+    assertSettledChain(settle, notification);
   });
 
   it('keeps the attachments when the finished job errored, so its retries still find them', async () => {
@@ -145,12 +161,12 @@ describe('RunJob - attachment cleanup ordering', () => {
 
     await usecase.tryQueueNextJobs(triggerJob, notification, true);
 
-    sinon.assert.notCalled(deleteAttachments);
+    sinon.assert.notCalled(settle);
   });
 
   it('leaves the completed state untouched when the attachment cleanup fails', async () => {
     usecase.jobRepository.claimNextChildAsQueued.resolves(null);
-    deleteAttachments.rejects(new Error('storage is unavailable'));
+    settle.rejects(new Error('storage is unavailable'));
 
     await usecase.tryQueueNextJobs(triggerJob, notification);
 
@@ -165,11 +181,11 @@ describe('RunJob - attachment cleanup ordering', () => {
 
     await usecase.tryQueueNextJobs(dedupJob, notification);
 
-    sinon.assert.calledOnceWithExactly(deleteAttachments, notification.payload.attachments);
+    assertSettledChain(settle, notification);
     expect(dedupJob.payload).to.equal(undefined);
   });
 
-  it('deletes the attachments when a failing child halts the workflow', async () => {
+  it('releases the attachments when a failing child halts the workflow', async () => {
     const haltingJob = buildJob({
       _id: 'email-job-id',
       type: StepTypeEnum.EMAIL,
@@ -182,7 +198,7 @@ describe('RunJob - attachment cleanup ordering', () => {
     await usecase.tryQueueNextJobs(triggerJob, notification);
 
     sinon.assert.calledOnce(usecase.jobRepository.cancelPendingJobs);
-    sinon.assert.calledOnceWithExactly(deleteAttachments, notification.payload.attachments);
+    assertSettledChain(settle, notification);
   });
 
   it('keeps the attachments when a failing child will be retried', async () => {
@@ -198,10 +214,10 @@ describe('RunJob - attachment cleanup ordering', () => {
     await usecase.tryQueueNextJobs(triggerJob, notification);
 
     sinon.assert.notCalled(usecase.jobRepository.cancelPendingJobs);
-    sinon.assert.notCalled(deleteAttachments);
+    sinon.assert.notCalled(settle);
   });
 
-  it('deletes the executed job attachments when the chain ends on a skipped step', async () => {
+  it('releases the executed job attachments when the chain ends on a skipped step', async () => {
     const skippedJob = buildJob({ _id: 'digest-job-id', type: StepTypeEnum.DIGEST, payload: undefined });
     usecase.jobRepository.claimNextChildAsQueued.onFirstCall().resolves(skippedJob).onSecondCall().resolves(null);
     usecase.addJobUsecase.execute.resolves({
@@ -212,7 +228,7 @@ describe('RunJob - attachment cleanup ordering', () => {
 
     await usecase.tryQueueNextJobs(triggerJob, notification);
 
-    sinon.assert.calledOnceWithExactly(deleteAttachments, notification.payload.attachments);
+    assertSettledChain(settle, notification);
   });
 });
 
@@ -245,43 +261,102 @@ class InMemoryStorageService {
   }
 }
 
-describe('RunJob - attachment lifecycle across a trigger -> email chain', () => {
-  it('leaves the file in storage for the email step and removes it when the chain ends', async () => {
+/**
+ * In-memory stand-in for the reference-count scripts of AttachmentReferenceService:
+ * add returns the new count; settle returns -1 for a token that already settled.
+ */
+class InMemoryReferenceCache {
+  private readonly counts = new Map<string, number>();
+  private readonly settled = new Map<string, Set<string>>();
+
+  cacheEnabled(): boolean {
+    return true;
+  }
+
+  async eval(script: string, keys: string[], args: (string | number)[]): Promise<number> {
+    const [countKey, settledKey] = keys;
+    let delta = Number(args[0]);
+
+    if (script.includes('SADD')) {
+      const tokens = this.settled.get(settledKey) ?? new Set<string>();
+      if (tokens.has(String(args[0]))) {
+        return -1;
+      }
+      tokens.add(String(args[0]));
+      this.settled.set(settledKey, tokens);
+      delta = -1;
+    }
+
+    const count = (this.counts.get(countKey) ?? 0) + delta;
+    this.counts.set(countKey, count);
+
+    return count;
+  }
+
+  async del(keys: string[]): Promise<void> {
+    for (const key of keys) {
+      this.counts.delete(key);
+      this.settled.delete(key);
+    }
+  }
+}
+
+describe('RunJob - attachment lifecycle across the subscribers of one trigger', () => {
+  it('keeps the shared file until the last subscriber chain ends, then removes it', async () => {
     const sandbox = sinon.createSandbox();
     const storage = new InMemoryStorageService();
     await storage.uploadFile(ATTACHMENT_STORAGE_PATH, PDF_BYTES);
 
     const storageHelperService = new StorageHelperService(storage as unknown as StorageService);
+    const attachmentReferences = new AttachmentReferenceService(
+      new InMemoryReferenceCache() as unknown as CacheService,
+      storage as unknown as StorageService,
+      { setContext: sandbox.stub(), warn: sandbox.stub() } as never
+    );
     const usecase = buildUsecase(sandbox);
     usecase.storageHelperService = storageHelperService;
+    usecase.attachmentReferences = attachmentReferences;
 
-    const notification = buildNotification();
-    const triggerJob = buildJob({ payload: undefined });
-    const emailJob = buildJob({ _id: 'email-job-id', type: StepTypeEnum.EMAIL, payload: undefined });
+    // A topic trigger fans out to two subscribers that share the uploaded file.
+    const references = {
+      environmentId: 'environment-id',
+      transactionId: 'transaction-id',
+      attachments: [buildStoredAttachment()],
+    };
+    await attachmentReferences.acquire(references);
+    await attachmentReferences.acquire(references, 2);
+    await attachmentReferences.release(references);
 
-    // Trigger step runs: resolves its payload from the notification and hydrates the file.
-    triggerJob.payload = getEffectiveJobPayload(triggerJob, notification);
-    await storageHelperService.getAttachments(triggerJob.payload.attachments);
-
-    // ...then queues the email step.
-    usecase.jobRepository.claimNextChildAsQueued.resolves(emailJob);
-    usecase.addJobUsecase.execute.resolves({
-      workflowStatus: WorkflowRunStatusEnum.PROCESSING,
-      deliveryLifecycleStatus: null,
+    const firstNotification = { ...buildNotification(), _id: 'notification-a' } as PartialNotificationEntity;
+    const secondNotification = { ...buildNotification(), _id: 'notification-b' } as PartialNotificationEntity;
+    const firstEmailJob = buildJob({
+      _id: 'email-a',
+      _notificationId: 'notification-a',
+      type: StepTypeEnum.EMAIL,
+      payload: undefined,
     });
-    await usecase.tryQueueNextJobs(triggerJob, notification);
-
-    expect(storage.has(ATTACHMENT_STORAGE_PATH)).to.equal(true);
-
-    // Email step runs and still finds the file it is supposed to send.
-    emailJob.payload = getEffectiveJobPayload(emailJob, notification);
-    await storageHelperService.getAttachments(emailJob.payload.attachments);
-    expect(emailJob.payload.attachments[0].file).to.deep.equal(PDF_BYTES);
-
-    // Email step has no child, so the chain ends and the file is cleaned up.
+    const secondEmailJob = buildJob({
+      _id: 'email-b',
+      _notificationId: 'notification-b',
+      type: StepTypeEnum.EMAIL,
+      payload: undefined,
+    });
     usecase.jobRepository.claimNextChildAsQueued.resolves(null);
-    await usecase.tryQueueNextJobs(emailJob, notification);
 
+    // The first subscriber's email is sent and its chain ends.
+    firstEmailJob.payload = getEffectiveJobPayload(firstEmailJob, firstNotification);
+    await storageHelperService.getAttachments(firstEmailJob.payload.attachments);
+    expect(firstEmailJob.payload.attachments[0].file).to.deep.equal(PDF_BYTES);
+    await usecase.tryQueueNextJobs(firstEmailJob, firstNotification);
+
+    // The second subscriber still finds the file (it used to read an empty attachment here).
+    expect(storage.has(ATTACHMENT_STORAGE_PATH)).to.equal(true);
+    secondEmailJob.payload = getEffectiveJobPayload(secondEmailJob, secondNotification);
+    await storageHelperService.getAttachments(secondEmailJob.payload.attachments);
+    expect(secondEmailJob.payload.attachments[0].file).to.deep.equal(PDF_BYTES);
+
+    // The last chain ends, so the file is cleaned up.
+    await usecase.tryQueueNextJobs(secondEmailJob, secondNotification);
     expect(storage.has(ATTACHMENT_STORAGE_PATH)).to.equal(false);
 
     sandbox.restore();

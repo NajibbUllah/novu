@@ -1,11 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 
 import { SubscriberEntity, SubscriberRepository } from '@novu/dal';
 import { SubscriberSourceEnum } from '@novu/shared';
 
 import { PinoLogger } from 'nestjs-pino';
 import { InstrumentUsecase } from '../../instrumentation';
-import { CacheService, FeatureFlagsService } from '../../services';
+import { AttachmentReferenceService, CacheService, FeatureFlagsService } from '../../services';
 import type { EventType, RequestTraceInput } from '../../services/analytic-logs';
 import { LogRepository, mapEventTypeToTitle, TraceLogRepository } from '../../services/analytic-logs';
 import { SubscriberProcessQueueService } from '../../services/queues/subscriber-process-queue.service';
@@ -22,14 +22,24 @@ export class TriggerBroadcast extends TriggerBase {
     protected cacheService: CacheService,
     protected featureFlagsService: FeatureFlagsService,
     protected logger: PinoLogger,
-    private traceLogRepository: TraceLogRepository
+    private traceLogRepository: TraceLogRepository,
+    @Optional() attachmentReferences?: AttachmentReferenceService
   ) {
-    super(subscriberProcessQueueService, cacheService, featureFlagsService, logger, QUEUE_CHUNK_SIZE);
+    super(
+      subscriberProcessQueueService,
+      cacheService,
+      featureFlagsService,
+      logger,
+      QUEUE_CHUNK_SIZE,
+      attachmentReferences
+    );
     this.logger.setContext(this.constructor.name);
   }
 
   @InstrumentUsecase()
   async execute(command: TriggerBroadcastCommand) {
+    await this.holdAttachments(command);
+
     try {
       const subscriberFetchBatchSize = 500;
       let subscribers: SubscriberEntity[] = [];
@@ -99,6 +109,8 @@ export class TriggerBroadcast extends TriggerBase {
       );
 
       throw e;
+    } finally {
+      await this.releaseAttachmentsHold(command);
     }
   }
 

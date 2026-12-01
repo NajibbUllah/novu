@@ -151,4 +151,61 @@ describe('TriggerBase', () => {
     expect(subscriberProcessQueueService.addBulk).not.toHaveBeenCalled();
     expect(cacheService.incrIfExistsAtomic).not.toHaveBeenCalled();
   });
+
+  describe('attachment references', () => {
+    function buildTriggerWithReferences() {
+      const built = buildTrigger();
+      const attachmentReferences = {
+        acquire: vi.fn().mockResolvedValue(undefined),
+        release: vi.fn().mockResolvedValue(undefined),
+      };
+      const trigger = new TestTrigger(
+        built.subscriberProcessQueueService as never,
+        built.cacheService as never,
+        built.featureFlagsService as never,
+        built.logger as never,
+        QUEUE_CHUNK_SIZE,
+        attachmentReferences as never
+      );
+
+      return { ...built, trigger, attachmentReferences };
+    }
+
+    function buildCommandWithAttachment(): BaseTriggerCommand {
+      return {
+        ...buildCommand(),
+        payload: { attachments: [{ storagePath: 'org/env/id/logo.png', name: 'logo.png', mime: 'image/png' }] },
+      };
+    }
+
+    it('should add a reference per subscriber before queueing them', async () => {
+      const { trigger, subscriberProcessQueueService, attachmentReferences } = buildTriggerWithReferences();
+      const command = buildCommandWithAttachment();
+
+      await trigger.send(command, buildSubscribers(3));
+
+      expect(attachmentReferences.acquire).toHaveBeenCalledWith(
+        { environmentId: ENVIRONMENT_ID, transactionId: 'tx_1', attachments: command.payload.attachments },
+        3
+      );
+      expect(attachmentReferences.acquire.mock.invocationCallOrder[0]).toBeLessThan(
+        subscriberProcessQueueService.addBulk.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('should release the references of a chunk that failed to queue', async () => {
+      const { trigger, subscriberProcessQueueService, attachmentReferences } = buildTriggerWithReferences();
+      subscriberProcessQueueService.addBulk
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('queue unavailable'));
+
+      await trigger.send(buildCommandWithAttachment(), buildSubscribers(3));
+
+      expect(attachmentReferences.release).toHaveBeenCalledTimes(1);
+      expect(attachmentReferences.release).toHaveBeenCalledWith(
+        expect.objectContaining({ environmentId: ENVIRONMENT_ID, transactionId: 'tx_1' }),
+        1
+      );
+    });
+  });
 });

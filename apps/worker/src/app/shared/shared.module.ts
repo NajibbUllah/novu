@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import {
   AgentEmailInboxQuotaService,
+  AttachmentReferenceService,
   analyticsService,
   BulkCreateExecutionDetails,
   ComputeJobWaitDurationService,
@@ -147,6 +148,7 @@ const PROVIDERS = [
   InvalidateCacheService,
   NotificationPayloadService,
   StepTemplateHydrationService,
+  AttachmentReferenceService,
   StorageHelperService,
   storageService,
   UpdateSubscriber,

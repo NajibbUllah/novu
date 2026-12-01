@@ -1,5 +1,6 @@
 import { AzureBlobStorageService, GCSStorageService, S3StorageService, StorageService } from './storage.service';
 
+export * from './attachment-reference.service';
 export * from './storage-helper.service';
 
 export function resolveStorageServiceClass(service?: string) {

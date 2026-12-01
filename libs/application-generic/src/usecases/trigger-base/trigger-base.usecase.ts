@@ -19,6 +19,10 @@ import { PinoLogger } from '../../logging';
 import { buildUsageKey, CacheService } from '../../services/cache';
 import { FeatureFlagsService } from '../../services/feature-flags';
 import { SubscriberProcessQueueService } from '../../services/queues/subscriber-process-queue.service';
+import {
+  AttachmentReferenceContext,
+  AttachmentReferenceService,
+} from '../../services/storage/attachment-reference.service';
 import { mapSubscribersToJobs } from '../../utils/subscribers.utils';
 
 export type BaseTriggerCommand = {
@@ -51,8 +55,32 @@ export abstract class TriggerBase {
     protected cacheService: CacheService,
     protected featureFlagsService: FeatureFlagsService,
     protected logger: PinoLogger,
-    protected queueChunkSize: number = 100
+    protected queueChunkSize: number = 100,
+    protected attachmentReferences?: AttachmentReferenceService
   ) {}
+
+  /*
+   * A trigger stores each attachment once and every subscriber reads that file.
+   * The fan-out holds a reference while it runs, so the files are not deleted
+   * between two batches; release it when the fan-out ends, also on failure.
+   */
+  protected async holdAttachments(command: BaseTriggerCommand): Promise<void> {
+    await this.attachmentReferences?.acquire(this.getAttachmentReferenceContext(command));
+  }
+
+  protected async releaseAttachmentsHold(command: BaseTriggerCommand): Promise<void> {
+    await this.attachmentReferences?.release(this.getAttachmentReferenceContext(command));
+  }
+
+  private getAttachmentReferenceContext(
+    command: Pick<BaseTriggerCommand, 'environmentId' | 'transactionId' | 'payload'>
+  ): AttachmentReferenceContext {
+    return {
+      environmentId: command.environmentId,
+      transactionId: command.transactionId,
+      attachments: command.payload?.attachments,
+    };
+  }
 
   protected async subscriberProcessQueueAddBulk(jobs: IProcessSubscriberBulkJobDto[]) {
     return await Promise.all(
@@ -61,6 +89,8 @@ export abstract class TriggerBase {
           await this.subscriberProcessQueueService.addBulk(chunk);
         } catch (error) {
           this.logger.warn({ err: error }, 'Failed to add jobs to queue');
+          // These subscribers will never run, so their attachment references never settle on their own.
+          await this.attachmentReferences?.release(this.getAttachmentReferenceContext(chunk[0].data), chunk.length);
         }
 
         if (!chunk[0].data.incrementUsageInWorker) {
@@ -108,6 +138,9 @@ export abstract class TriggerBase {
         job.data.incrementUsageInWorker = true;
       }
     }
+
+    // Counted before queueing, so a subscriber that finishes fast cannot release a reference that was never added.
+    await this.attachmentReferences?.acquire(this.getAttachmentReferenceContext(command), jobs.length);
 
     return await this.subscriberProcessQueueAddBulk(jobs);
   }
